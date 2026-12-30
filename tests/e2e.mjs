@@ -1,0 +1,235 @@
+// 用模擬的 iPhone 15 Pro 走一遍主要流程。需要 Playwright：node tests/e2e.mjs [截圖資料夾]
+import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { trip } from './fixture.mjs';
+
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
+const root = fileURLToPath(new URL('..', import.meta.url));
+const shots = process.argv[2];
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+
+let swSuffix = '';
+const server = createServer(async (req, res) => {
+  const path = new URL(req.url, 'http://x').pathname.replace(/^\/app\//, '/');
+  try {
+    let body = await readFile(join(root, path === '/' ? 'index.html' : path));
+    if (path === '/sw.js' && swSuffix) body = body.toString().replace(/VERSION = '/, `VERSION = '${swSuffix}`);
+    res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'text/html' }).end(body);
+  } catch { res.writeHead(404).end(); }
+});
+await new Promise((r) => server.listen(0, r));
+const URL_ = `http://localhost:${server.address().port}/app/`;
+
+const browser = await chromium.launch();
+const { defaultBrowserType, ...iphone } = devices['iPhone 15 Pro'];
+const errors = [];
+async function open(now = '2001-01-05T08:20:00+09:00') {
+  const ctx = await browser.newContext({ ...iphone, viewport: { width: 393, height: 852 }, locale: 'zh-TW', timezoneId: 'Asia/Taipei', acceptDownloads: true });
+  ctx.setDefaultTimeout(5000);
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.clock.setSystemTime(new Date(now));
+  await page.goto(URL_);
+  await page.waitForSelector('#view > *');
+  return page;
+}
+const snap = async (page, name) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
+const step = (name) => console.log('✓', name);
+const tab = (page, n) => page.click(`#tabs button:nth-child(${n})`);
+const text = (page, sel) => page.locator(sel).first().innerText();
+/** 等到文字符合為止；逾時就用最後看到的內容報錯。 */
+const see = async (page, sel, re) => {
+  for (let i = 0; i < 40; i++) {
+    if (re.test(await page.locator(sel).first().innerText().catch(() => ''))) return;
+    await page.waitForTimeout(50);
+  }
+  assert.match(await text(page, sel), re);
+};
+const importFile = async (page, file) => {
+  await page.setInputFiles('#packfile', file);
+  await page.waitForSelector('dialog.ask .ask-options');
+  const msg = await text(page, 'dialog.ask');
+  return msg;
+};
+const pickOption = (page, label) => page.locator('dialog[open]').last().getByRole('button', { name: label, exact: true }).click();
+const dismiss = (page) => page.click('dialog.ask .ask-options button:first-child');
+
+try {
+  let page = await open();
+
+  // 在頁面裡做出測試用的圖和行程包
+  const made = await page.evaluate(async (t) => {
+    const { ZipWriter } = await import('./js/zip.js');
+    const draw = async (color, bars, type = 'image/jpeg') => {
+      const c = document.createElement('canvas'); c.width = 1000; c.height = 460;
+      const x = c.getContext('2d');
+      x.fillRect(0, 0, 1000, 460); x.fillStyle = color; x.fillRect(bars, 0, 1000 - bars * 2, 460);
+      return new Uint8Array(await (await new Promise((r) => c.toBlob(r, type, 0.8))).arrayBuffer());
+    };
+    const b64 = (u) => { let s = ''; for (const b of u) s += String.fromCharCode(b); return btoa(s); };
+    const pack = async (tr, photos) => {
+      const z = new ZipWriter(); z.add('trip.json', JSON.stringify(tr)); z.add('photos.json', JSON.stringify({ kind: 'trip', photos }));
+      for (const p of photos) { const j = await draw(p.color, 0); z.add(p.file, j); z.add(p.thumb, j); }
+      return b64(new Uint8Array(await z.finish().arrayBuffer()));
+    };
+    const ph = (id, placeId, order, color) => ({ id, placeId, order, color, w: 1000, h: 460, src: id, note: '', shot: false, addedAt: 1, updatedAt: 0, file: `照片/${id}.jpg`, thumb: `thumbs/${id}.jpg` });
+    const photos = [ph('m-1', 'a4', 0, '#c33'), ph('m-2', 'a4', 1, '#3c3'), ph('m-3', 'a9', 0, '#33c')];
+    const t2 = structuredClone(t); t2.generatedAt = 2000; t2.days[0].items = t2.days[0].items.filter((i) => i.id !== 'a9');
+    return { v1: await pack(t, photos), v2: await pack(t2, photos), up1: b64(await draw('#aa7', 90, 'image/png')), up2: b64(await draw('#7aa', 0, 'image/png')) };
+  }, trip());
+  const file = (name, b64, mimeType) => ({ name, mimeType, buffer: Buffer.from(b64, 'base64') });
+  const pack = (b64) => file('pack.zip', b64, 'application/zip');
+
+  await see(page, '#view', /先加入主畫面/);
+  assert.match(await importFile(page, file('x.zip', 'AAAA', 'application/zip')), /沒有完成/);
+  await dismiss(page);
+  assert.match(await importFile(page, pack(made.v1)), /照片新增 3 張/);
+  await dismiss(page);
+  step('壞檔會被拒絕，正常行程包可匯入');
+
+  await see(page, '#top', /1\/5/);
+  await see(page, '#next-timed', /08:30[\s\S]*還有 10 分/);
+  await snap(page, 'now-transit');
+  await page.click('.dock .solid');
+  await see(page, '.now-card', /丙湖/);
+  assert.equal(await page.locator('.now-card figure').count(), 2);
+  await snap(page, 'now-stop');
+  step('現在頁：固定時間倒數、完成後換下一站');
+
+  await page.setInputFiles('#picker', []);
+  await page.locator('.now-card .btn', { hasText: '加照片' }).click();
+  await page.setInputFiles('#picker', [file('1.png', made.up1, 'image/png'), file('2.png', made.up2, 'image/png'), file('1b.png', made.up1, 'image/png')]);
+  await page.waitForFunction(() => document.querySelectorAll('.now-card figure').length === 4);
+  const sizes = await page.evaluate(async () => (await (await import('./js/store.js')).listPhotos()).filter((p) => !p.id.startsWith('m-')).map((p) => p.w));
+  assert.deepEqual(sizes.sort((a, b) => a - b), [816, 1000]);
+  await see(page, '#toast', /已加入 2 張，1 張重複/);
+  step('一次上傳多張、自動裁黑邊、略過重複');
+
+  // 取景模式：滑到最後一張後接到下一個地點
+  await page.locator('.now-card .full').nth(0).click();
+  await page.waitForSelector('.viewer');
+  await see(page, '.v-title', /丙湖[\s\S]*1 \/ 4/);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+  const swipe = async (from, to) => {
+    await touch('touchStart', [from]);
+    for (let i = 1; i <= 5; i++) await touch('touchMove', [[from[0] + ((to[0] - from[0]) * i) / 5, from[1] + ((to[1] - from[1]) * i) / 5]]);
+    await touch('touchEnd', []);
+    await page.waitForTimeout(320);
+  };
+  await swipe([330, 420], [60, 420]);
+  await see(page, '.v-title', /2 \/ 4/);
+  await page.click('.v-shot');
+  await see(page, '.v-shot', /已拍/);
+  await snap(page, 'viewer');
+  await page.keyboard.press('ArrowRight'); await page.waitForTimeout(300);
+  await page.keyboard.press('ArrowRight'); await page.waitForTimeout(300);
+  await swipe([330, 420], [60, 420]);
+  await see(page, '.v-title', /山頂[\s\S]*1 \/ 1/);
+  assert.ok(await page.locator('.v-flash').isVisible());
+  step('取景模式：左右滑、標記已拍、接到下一個地點');
+
+  // 雙指放大、轉成橫向後的滑動方向、下滑關閉
+  await touch('touchStart', [[180, 400], [210, 430]]);
+  await touch('touchMove', [[120, 340], [270, 490]]);
+  await touch('touchEnd', []);
+  assert.ok(await page.locator('.v-inner.zoomed').count());
+  for (let i = 0; i < 2; i++) { await touch('touchStart', [[200, 420]]); await touch('touchEnd', []); await page.waitForTimeout(60); }
+  assert.equal(await page.locator('.v-inner.zoomed').count(), 0);
+  await page.click('.v-btn[aria-label^="旋轉"]');
+  await snap(page, 'viewer-rotated');
+  await swipe([200, 250], [200, 600]); // 轉橫後，畫面內的「往右滑」是螢幕上的往下
+  await see(page, '.v-title', /丙湖[\s\S]*4 \/ 4/);
+  await page.click('.v-btn[aria-label^="旋轉"]');
+  await swipe([200, 300], [200, 650]);
+  await page.waitForSelector('.viewer', { state: 'detached' });
+  step('雙指放大、點兩下還原、橫向模式、下滑關閉');
+
+  // 備註、排序、刪除
+  await tab(page, 3);
+  await page.locator('.album .thumb').nth(0).click();
+  await page.click('.v-btn[aria-label="更多"]');
+  await pickOption(page, '加上備註');
+  await page.fill('dialog.ask textarea', '從橋頭往北');
+  await pickOption(page, '儲存備註');
+  await see(page, '.v-note', /從橋頭往北/);
+  await page.click('.v-btn[aria-label="更多"]'); await pickOption(page, '往後移');
+  await see(page, '.v-title', /2 \/ 4/);
+  await page.click('.v-close');
+  await page.locator('.album .thumb').nth(0).click(); // 現在第一張是 m-2
+  await page.click('.v-btn[aria-label="更多"]'); await pickOption(page, '刪除');
+  await page.waitForSelector('text=刪除這張參考圖');
+  await pickOption(page, '刪除');
+  await page.waitForTimeout(100);
+  await see(page, '.v-title', /1 \/ 3/);
+  await page.click('.v-close');
+  await snap(page, 'photos');
+  step('備註、排序、刪除');
+
+  // 更新行程：地點被移除時照片進未分類，刪掉的照片不會自己回來
+  await tab(page, 4);
+  const msg = await importFile(page, pack(made.v2));
+  assert.match(msg, /移除 1 個/); assert.match(msg, /1 張照片的地點已不在行程/); assert.match(msg, /1 張是你之前刪掉的/);
+  await dismiss(page);
+  await tab(page, 3);
+  await see(page, '.album', /未分類（1 張）/);
+  await page.locator('.album .thumb').nth(0).click();
+  await page.click('.v-btn[aria-label="更多"]'); await pickOption(page, '移到其他地點');
+  await page.fill('input[type=search]', '橋'); await page.click('.pick');
+  await page.waitForSelector('.viewer', { state: 'detached' });
+  assert.equal(await page.locator('.album-name', { hasText: '未分類' }).count(), 0);
+  step('更新行程後照片保留、可重新歸類');
+
+  // 備份 → 在另一台裝置還原
+  await tab(page, 4);
+  await page.evaluate(() => { navigator.canShare = undefined; });
+  await page.click('text=匯出備份');
+  await page.waitForSelector('text=下載備份');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('text=下載備份')]);
+  const backup = await readFile(await dl.path());
+  await snap(page, 'settings');
+  const other = await open('2001-01-06T09:00:00+09:00');
+  assert.match(await importFile(other, { name: dl.suggestedFilename(), mimeType: 'application/zip', buffer: backup }), /照片新增 4 張/);
+  await dismiss(other);
+  const dump = (p) => p.evaluate(async () => {
+    const s = await import('./js/store.js');
+    const list = await s.listPhotos();
+    return Promise.all(list.map(async (x) => ({ ...x, bytes: (await s.getFull(x.id)).byteLength, small: (await s.getThumb(x.id)).byteLength })));
+  });
+  assert.deepEqual(await dump(other), await dump(page));
+  await see(other, '#top', /1\/6/);
+  await other.context().close();
+  step('備份在另一台裝置還原後內容完全相同');
+
+  // 離線：關掉伺服器後重開
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  // 有新版本時顯示更新
+  swSuffix = 'next-';
+  await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
+  await page.click('text=有新版本');
+  await page.waitForLoadState('load');
+  await page.waitForSelector('.now-card, .sign');
+  const keys = await page.evaluate(() => caches.keys());
+  assert.equal(keys.length, 1); assert.match(keys[0], /next-/);
+  step('有新版本時可更新，舊快取會清掉');
+  server.closeAllConnections(); await new Promise((r) => server.close(r));
+  await page.reload();
+  await page.waitForSelector('#next-timed');
+  await tab(page, 3);
+  await page.waitForFunction(() => [...document.querySelectorAll('.album img')].filter((i) => i.naturalWidth > 0).length === 3);
+  await page.locator('.album .thumb').nth(0).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.v-slide img')].some((i) => i.naturalWidth > 0));
+  await snap(page, 'offline');
+  step('伺服器關閉後仍能開啟、看行程與照片');
+
+  assert.deepEqual(errors.filter((e) => !/檔案不完整|不是行程包/.test(e)), []);
+  step('沒有錯誤訊息');
+} finally {
+  await browser.close();
+  server.close();
+}

@@ -1,0 +1,12 @@
+# 行程資料不進公開儲存庫
+*.kml
+*.kmz
+*.zip
+*.trippack
+*.pdf
+*.jpg
+*.jpeg
+trip.json
+photos.json
+node_modules/
+__pycache__/
