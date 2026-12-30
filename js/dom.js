@@ -46,6 +46,13 @@ const PATHS = {
   gear: 'M4 7h9M17 7h3M15 9.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM4 17h3M11 17h9M9 19.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z',
   share: 'M12 15V3.5M8 7l4-4 4 4M7 11H5v10h14V11h-2',
   open: 'M4 7h6l2 2.5h8V19H4V7ZM12 12v4.5M9.8 14.5 12 16.7l2.2-2.2',
+  ride: 'M4 12h14M13 6.5l5.5 5.5-5.5 5.5',
+  ticket: 'M3.5 7h17v3.2a1.8 1.8 0 0 0 0 3.6V17h-17v-3.2a1.8 1.8 0 0 0 0-3.6V7ZM14 7.5v1.5M14 11.25v1.5M14 15v1.5',
+  link: 'M10 14a4 4 0 0 0 5.7 0l3.1-3.1a4 4 0 0 0-5.7-5.7L12 6.3M14 10a4 4 0 0 0-5.7 0l-3.1 3.1a4 4 0 0 0 5.7 5.7l1.1-1.1',
+  note: 'M5 4.5h14v10.5l-4.5 4.5H5v-15ZM19 15h-4.5v4.5M8.5 9h7M8.5 12.5h4',
+  plus: 'M12 5.5v13M5.5 12h13',
+  edit: 'M5 19l.8-3.7L15.9 5.2a1.7 1.7 0 0 1 2.4 0l.5.5a1.7 1.7 0 0 1 0 2.4L8.7 18.2 5 19Z',
+  refresh: 'M19 12a7 7 0 1 1-2-4.9M19.5 4v4h-4',
   trash: 'M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5',
 };
 
@@ -124,5 +131,6 @@ export function progressDialog(title) {
   return {
     close,
     update: (n, total) => { bar.max = total || 1; bar.value = n; label.textContent = `${n} / ${total} 張`; },
+    say: (text) => { bar.removeAttribute('value'); label.textContent = text; },
   };
 }

@@ -1,21 +1,22 @@
-/* 配色沿用自建地圖的圖標顏色；交通段落做成日本車站的站名牌。 */
+/* 底色只用黑白灰階，彩色只留給自建地圖的分類；交通段落做成日本車站的站名牌。 */
 :root {
-  --ground: #0f1626;
-  --surface: #1a2338;
-  --raised: #26314b;
-  --line: #334060;
-  --text: #f0f3fa;
-  --muted: #a6b2cb;
-  --solid: #f0f3fa;
-  --on-solid: #0f1626;
-  --sign: #f3f2ed;
-  --sign-ink: #12161f;
-  --sign-muted: #5a6172;
+  --ground: #0c0c0c;
+  --surface: #1d1d1d;
+  --raised: #303030;
+  --line: #474747;
+  --text: #f4f4f4;
+  --muted: #b0b0b0;
+  --solid: #f4f4f4;
+  --on-solid: #111;
+  --sign: #f1f1f1;
+  --sign-ink: #141414;
+  --sign-muted: #5c5c5c;
   --done: #3ecf8e;
   --danger: #ff8080;
   --k-train: #0f9d63;
   --k-bus: #2a74d8;
   --k-cable: #b1509a;
+  --k-ride: #6b6b6b;
   --k-place: #58baf4;
   --k-food: #ffc443;
   --k-hotel: #ea9468;
@@ -46,6 +47,7 @@
   --k-train: #3ddc97;
   --k-bus: #7db8ff;
   --k-cable: #ff9be6;
+  --k-ride: #c8c8c8;
   --k-place: #005b9c;
   --k-food: #7a4d00;
   --k-hotel: #8a3508;
@@ -72,7 +74,7 @@ button, input, textarea { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; text-align: inherit; cursor: pointer; }
 button:disabled { opacity: .35; cursor: default; }
 a { color: inherit; text-decoration: none; }
-:focus-visible { outline: 3px solid var(--k-place); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 h1, h2, h3 { line-height: 1.25; text-wrap: balance; }
 small { font-size: 13px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -80,7 +82,7 @@ small { font-size: 13px; }
 .time { font-variant-numeric: tabular-nums; font-weight: 700; }
 .time small { margin-left: 3px; font-weight: 600; }
 
-.k-train { --k: var(--k-train); } .k-bus { --k: var(--k-bus); } .k-cable { --k: var(--k-cable); }
+.k-train { --k: var(--k-train); } .k-bus { --k: var(--k-bus); } .k-cable { --k: var(--k-cable); } .k-ride { --k: var(--k-ride); }
 .k-place { --k: var(--k-place); } .k-food { --k: var(--k-food); } .k-hotel { --k: var(--k-hotel); } .k-bar { --k: var(--k-bar); }
 
 /* ---------- 骨架 ---------- */
@@ -160,26 +162,73 @@ small { font-size: 13px; }
 .mode .icon { width: 20px; height: 20px; color: var(--k); stroke-width: 2.2; }
 .span { font-variant-numeric: tabular-nums; }
 .sign ol { list-style: none; padding: 4px 14px 8px; }
-.sign li { display: grid; grid-template-columns: 52px 18px 1fr; align-items: stretch; column-gap: 8px; }
-.sign li > .time { align-self: center; font-size: 18px; }
+.sign { --row: 46px; }
+.sign li { display: grid; grid-template-columns: 52px 18px 1fr; column-gap: 8px; }
+.sign li > .time { height: var(--row); display: flex; align-items: center; font-size: 18px; }
 /* 路線：站點用白心圓，線的顏色跟著交通工具 */
 .sign li > i { position: relative; }
 .sign li > i::before { content: ""; position: absolute; inset: 0 5px; background: var(--k, var(--sign-muted)); }
-.sign li:first-child > i::before { top: 50%; } .sign li:last-child > i::before { bottom: 50%; }
+.sign li:first-child > i::before { top: calc(var(--row) / 2); } .sign li:last-child > i::before { bottom: auto; height: calc(var(--row) / 2); }
 .sign li:only-child > i::before { display: none; }
 .sign li > i::after {
-  content: ""; position: absolute; left: 0; top: calc(50% - 9px); width: 18px; height: 18px; border-radius: 50%;
+  content: ""; position: absolute; left: 0; top: calc(var(--row) / 2 - 9px); width: 18px; height: 18px; border-radius: 50%;
   background: var(--sign); border: 4px solid var(--k, var(--sign-muted));
 }
-.sign .node { min-height: 46px; padding: 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: 18px; font-weight: 700; line-height: 1.3; }
+.node-col { min-width: 0; }
+.sign .node { width: 100%; min-height: var(--row); padding: 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: 18px; font-weight: 700; line-height: 1.3; }
+.sign .node > span:first-child { flex: 0 1 auto; max-width: calc(100% - 34px); }
+.hint-icon { width: 20px; height: 20px; margin-left: auto; color: var(--sign-muted); }
 .sign .ghost { min-height: 38px; align-items: center; color: var(--sign-muted); font-size: 15px; font-weight: 600; }
 .sign .ghost > i { align-self: stretch; }
 .sign .ghost > i::before { inset: 0 7px; opacity: .45; }
 .sign .ghost > i::after { display: none; }
 .sign .count { color: var(--sign-muted); }
-.route { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 14px; border-top: 1px solid color-mix(in srgb, var(--sign-ink) 16%, transparent); font-size: 15px; font-weight: 650; }
-.route .icon { width: 20px; height: 20px; }
-.sign.hero .node { font-size: 21px; min-height: 52px; }
+.sign footer { border-top: 1px solid color-mix(in srgb, var(--sign-ink) 18%, transparent); }
+.foot { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 6px 14px; font-size: 15px; font-weight: 650; line-height: 1.3; }
+.foot + .foot { border-top: 1px solid color-mix(in srgb, var(--sign-ink) 18%, transparent); }
+.foot .icon { width: 20px; height: 20px; }
+.foot small { display: block; font-weight: 600; color: var(--sign-muted); }
+.foot .warn { margin-left: auto; color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.foot:active { opacity: .6; }
+.sign footer.pair { display: flex; }
+.sign footer.pair .foot + .foot { border-top: 0; border-left: 1px solid color-mix(in srgb, var(--sign-ink) 18%, transparent); width: auto; flex: none; }
+
+/* ---------- 註釋、連結、票證 ---------- */
+.extras { display: grid; gap: 8px; padding-bottom: 10px; min-width: 0; }
+.stop > .extras { padding: 0 14px 14px 50px; }
+.now-card .extras { padding: 0; }
+.memo { font-size: 16px; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; }
+.inline-link { text-decoration: underline; text-underline-offset: 3px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 44px; max-width: 100%; padding: 6px 13px; border-radius: 10px;
+  border: 1.5px solid color-mix(in srgb, currentColor 45%, transparent); font-size: 15px; font-weight: 650; line-height: 1.25;
+}
+.chip span { min-width: 0; overflow-wrap: anywhere; }
+.chip .icon { width: 20px; height: 20px; }
+.chip.strong { background: var(--solid); color: var(--on-solid); border-color: transparent; }
+.sign .chip.strong { background: var(--sign-ink); color: var(--sign); }
+.chip:active { opacity: .65; }
+.part { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.part h3 { font-size: 15px; color: var(--muted); }
+.note-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.note-row .memo { padding: 9px 0; min-width: 0; }
+.quiet { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--muted); font-size: 15px; font-weight: 600; }
+.quiet .icon { width: 20px; height: 20px; }
+.field { display: grid; gap: 6px; font-weight: 650; }
+.problem { color: var(--danger) !important; }
+.problem:empty { display: none; }
+.lost { display: grid; gap: 10px; }
+.lost .hint { margin: 0; }
+.lost h3 { font-size: 15px; }
+.diff { list-style: none; padding: 0; display: grid; gap: 10px; }
+.diff li { display: grid; grid-template-columns: 44px 1fr; align-items: baseline; }
+.diff b { font-size: 14px; color: var(--muted); }
+.diff .plus b { color: var(--done); } .diff .minus b { color: var(--danger); }
+.diff small { display: block; color: var(--muted); }
+
+.sign.hero { --row: 52px; }
+.sign.hero .node { font-size: 21px; }
 .sign.hero li { grid-template-columns: 62px 18px 1fr; }
 .sign.hero li > .time { font-size: 21px; }
 
@@ -210,6 +259,7 @@ small { font-size: 13px; }
 .badge { position: absolute; right: 6px; bottom: 6px; width: 26px; height: 26px; padding: 4px; border-radius: 50%; background: var(--done); color: #04150d; stroke-width: 3; }
 .contrast .badge { color: #fff; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.grid.small { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); align-items: start; }
 .drop { outline: 3px dashed var(--k-place); outline-offset: -3px; }
 
 /* ---------- 現在 ---------- */
@@ -282,7 +332,7 @@ dialog.ask h2 { font-size: 20px; }
 dialog.ask p { color: var(--muted); font-size: 16px; white-space: pre-line; }
 .ask-options { display: grid; gap: 8px; margin-top: 4px; }
 progress { width: 100%; height: 8px; accent-color: var(--done); }
-textarea, input[type=search] { width: 100%; padding: 12px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--ground); font-size: 17px; }
+textarea, input[type=search], input[type=text] { width: 100%; padding: 12px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--ground); font-size: 17px; }
 .pick-list h3 { margin: 16px 0 4px; font-size: 15px; color: var(--muted); }
 .pick { width: 100%; min-height: 48px; display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--raised); }
 .pick .icon { width: 20px; height: 20px; color: var(--k); }
@@ -294,9 +344,9 @@ textarea, input[type=search] { width: 100%; padding: 12px; border-radius: 12px; 
 #toast button { pointer-events: auto; margin-left: 14px; font-weight: 800; }
 
 /* ---------- 取景模式 ---------- */
-dialog.viewer { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; background: #000; color: #fff; overflow: hidden; touch-action: none; }
+dialog.viewer { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; background: #000; color: #fff; overflow: hidden; overflow: clip; touch-action: none; }
 .viewer::backdrop { background: #000; }
-.v-inner { --vt: var(--st); --vb: var(--sb); --vl: var(--sl); --vr: var(--sr); position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.v-inner { --vt: var(--st); --vb: var(--sb); --vl: var(--sl); --vr: var(--sr); position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; overflow: clip; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 /* 直拿手機、畫面轉橫時，瀏海在畫面的左邊 */
 .v-inner.rot { --vl: var(--st); --vr: var(--sb); --vt: 0px; --vb: 0px; }
 .v-stage, .v-track, .v-slide { position: absolute; inset: 0; }
@@ -305,14 +355,16 @@ dialog.viewer { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 
 .v-top, .v-bottom { position: absolute; left: 0; right: 0; transition: opacity .18s; }
 .v-top { top: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: calc(var(--vt) + 8px) 12px 12px 18px; }
 .v-title { display: grid; gap: 2px; min-width: 0; }
+/* 白底票證或明亮的直幅照片上，控制項也要看得見 */
+.v-inner:not(.wide) .v-top, .v-inner:not(.wide) .v-bottom { background: rgb(0 0 0 / .72); }
 .v-title strong { font-size: 21px; line-height: 1.3; }
 .v-title span { font-size: 15px; font-weight: 600; opacity: .8; font-variant-numeric: tabular-nums; }
 .v-bottom { bottom: 0; display: grid; gap: 14px; padding: 12px 16px calc(var(--vb) + 10px); }
 .v-note { font-size: 17px; text-align: center; }
-.v-strip { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; touch-action: pan-x; }
+.v-strip { position: relative; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; touch-action: pan-x; }
 .v-strip button { flex: none; height: 48px; border-radius: 6px; overflow: hidden; opacity: .5; border: 2px solid transparent; }
 .v-strip button:first-child { margin-left: auto; } .v-strip button:last-child { margin-right: auto; }
-.v-strip img { height: 100%; min-width: 60px; display: block; }
+.v-strip img { height: 100%; min-width: 60px; object-fit: cover; display: block; }
 .v-strip .on { opacity: 1; border-color: #fff; }
 .v-strip .shot { border-bottom-color: #3ecf8e; }
 .v-actions { display: grid; grid-template-columns: 64px 1fr 64px; gap: 10px; align-items: center; }
@@ -320,6 +372,7 @@ dialog.viewer { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 
 .v-btn:not(.v-close) .icon { stroke-width: 2.2; }
 .v-btn:last-child:not(.v-close) .icon { stroke-width: 3.4; }
 .v-close { width: 48px; min-height: 48px; border-radius: 50%; flex: none; }
+.v-btn:last-child:not(.v-close) { grid-column: 3; }
 .v-btn.on { background: #fff; color: #000; }
 .v-shot { min-height: 56px; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; background: #fff; color: #000; }
 .v-shot.on { background: #3ecf8e; }

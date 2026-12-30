@@ -2,7 +2,11 @@
 """把 Google 自建地圖匯出的 KML 做成 App 用的行程包（ZIP）。
 
   python3 tools/build_pack.py --title 名稱 --year 2000 --kml a.kml b.kml \
+      --maps 地圖一的mid 地圖二的mid --stations 站名對照.json \
       --previous 上次的/trip.json --cache 照片暫存資料夾 --out 行程包.zip --trip-out trip.json
+
+--maps 讓 App 能自己檢查地圖更新；--stations 是 {地圖上的站名: Yahoo 認得的日文站名}。
+地點編號的算法要和 js/mymap.js 一致。
 
 這個儲存庫是公開的：KML、行程包、trip.json 都不要放進來。
 
@@ -27,8 +31,8 @@ def kind_of(style):
     code, color = m.groups()
     if color == '000000':
         if code not in TRANSIT:
-            raise SystemExit(f'沒看過的黑色圖標 {code}，請先確認是哪一種交通工具')
-        return TRANSIT[code], False
+            print(f'注意：沒看過的黑色圖標 {code}，先當成一般「交通」')
+        return TRANSIT.get(code, 'ride'), False
     kind = {'F9A825': 'food', 'A52714': 'hotel', 'FF5252': 'bar'}.get(color, 'place')
     return kind, color == 'BDBDBD'
 
@@ -78,6 +82,8 @@ def assign_ids(days, previous):
     old = [(d['date'], i, it) for d in (previous or {'days': []})['days'] for i, it in enumerate(d['items'])]
     new = [(d['date'], i, it) for d in days for i, it in enumerate(d['items'])]
     free = list(old)
+    order = {id(o): i for i, o in enumerate(old)}
+    transit = {*TRANSIT.values(), 'ride'}
     rules = [
         lambda o, n, m: o[0] == n[0] and norm(o[2]['name']) == norm(n[2]['name']) and m < 15,
         lambda o, n, m: norm(o[2]['name']) == norm(n[2]['name']) and m < 15,
@@ -90,10 +96,10 @@ def assign_ids(days, previous):
                 continue
             hits = []
             for o in free:
-                same_class = (o[2]['kind'] in TRANSIT.values()) == (n[2]['kind'] in TRANSIT.values())
+                same_class = (o[2]['kind'] in transit) == (n[2]['kind'] in transit)
                 m = metres(o[2], n[2])
                 if same_class and rule(o, n, m):
-                    hits.append((o[0] != n[0], round(m), abs(o[1] - n[1]), id(o), o))
+                    hits.append((o[0] != n[0], math.floor(m + 0.5), abs(o[1] - n[1]), order[id(o)], o))
             if hits:
                 best = min(hits)[-1]
                 n[2]['id'] = best[2]['id']
@@ -158,6 +164,8 @@ def main():
     ap.add_argument('--title', required=True)
     ap.add_argument('--year', type=int, required=True)
     ap.add_argument('--kml', nargs='+', required=True)
+    ap.add_argument('--maps', nargs='+', required=True)
+    ap.add_argument('--stations', required=True)
     ap.add_argument('--previous')
     ap.add_argument('--cache', required=True)
     ap.add_argument('--out', required=True)
@@ -188,7 +196,12 @@ def main():
                 files[row['file']], files[row['thumb']] = jpeg(img, 85), jpeg(small, 75)
                 photos.append(row)
 
-    trip = {'format': 'trip-pack', 'schema': 1, 'title': a.title, 'generatedAt': now, 'days': days}
+    trip = {'format': 'trip-pack', 'schema': 1, 'title': a.title, 'generatedAt': now, 'days': days,
+            'sources': {'year': a.year, 'maps': a.maps},
+            'stations': {norm(k): v for k, v in json.load(open(a.stations, encoding='utf-8')).items()}}
+    missing = sorted({i['name'] for d in days for i in d['items'] if i['kind'] == 'train' and norm(i['name']) not in trip['stations']})
+    if missing:
+        print('還沒有 Yahoo 站名：', '、'.join(missing))
     with open(a.trip_out, 'w', encoding='utf-8') as f:
         json.dump(trip, f, ensure_ascii=False, indent=1)
     with zipfile.ZipFile(a.out, 'w', zipfile.ZIP_STORED) as z:

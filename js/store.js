@@ -5,14 +5,17 @@ let dbp = null;
 
 function open() {
   dbp ||= new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => {
+    const req = indexedDB.open(DB, 2);
+    req.onupgradeneeded = (e) => {
       const db = req.result;
-      db.createObjectStore('kv');
-      db.createObjectStore('photos', { keyPath: 'id' });
-      db.createObjectStore('full');
-      db.createObjectStore('thumb');
-      db.createObjectStore('deleted');
+      if (e.oldVersion < 1) {
+        db.createObjectStore('kv');
+        db.createObjectStore('photos', { keyPath: 'id' }); // 參考圖；kind 是 'ticket' 的是票證
+        db.createObjectStore('full');
+        db.createObjectStore('thumb');
+        db.createObjectStore('deleted'); // 刪掉的照片、註釋編號 → 時間
+      }
+      if (e.oldVersion < 2) db.createObjectStore('notes', { keyPath: 'id' }); // 註釋與連結
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -72,3 +75,9 @@ export const putMetas = (metas) => tx(['photos'], 'readwrite', (p) => { for (con
 export const deletePhoto = (id) => tx(['photos', 'full', 'thumb', 'deleted'], 'readwrite', (p, f, t, d) => {
   p.delete(id); f.delete(id); t.delete(id); d.put(Date.now(), id);
 });
+
+export const listNotes = () => tx(['notes'], 'readonly', (s) => s.getAll());
+export const putNotes = (notes) => tx(['notes', 'deleted'], 'readwrite', (s, d) => {
+  for (const n of notes) { s.put(n); d.delete(n.id); }
+});
+export const deleteNote = (id) => tx(['notes', 'deleted'], 'readwrite', (s, d) => { s.delete(id); d.put(Date.now(), id); });

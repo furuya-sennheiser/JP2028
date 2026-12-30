@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from '../js/trip.js';
 import { ZipWriter, openZip, crc32 } from '../js/zip.js';
-import { planImport } from '../js/pack.js';
+import { planImport, noteOf } from '../js/pack.js';
+import * as M from '../js/mymap.js';
 import { findBars } from '../js/image.js';
 import { trip } from './fixture.mjs';
 
@@ -105,4 +106,90 @@ test('黑邊偵測：對稱黑邊會裁，暗的畫面內容不裁', () => {
   assert.deepEqual(make((x) => (x < 20 || x >= 180 ? [0, 0, 0, 255] : [90, 90, 90, 255])), { left: 22, right: 22, top: 0, bottom: 0 });
   assert.deepEqual(make((x) => (x < 50 ? [5, 5, 5, 255] : [90, 90, 90, 255])), { left: 0, right: 0, top: 0, bottom: 0 });
   assert.deepEqual(make(() => [10, 12, 30, 255]), { left: 0, right: 0, top: 0, bottom: 0 });
+});
+
+test('Yahoo：每一串電車只取頭尾，單獨一站不猜', () => {
+  const { blocks } = T.buildBlocks(trip().days[0]);
+  const rides = (b) => T.trainRides(b).map((r) => `${r.from.id}>${r.to.id}`);
+  assert.deepEqual(rides(blocks[0]), ['a1>a2']); // 後面接的巴士不算
+  assert.deepEqual(rides(blocks[3]), []); // 纜車
+  const n = (id, kind = 'train') => ({ id, kind, name: id });
+  assert.deepEqual(rides({ nodes: [n('x'), n('y'), n('z'), n('b', 'bus'), n('p'), n('q')] }), ['x>z', 'p>q']);
+  assert.deepEqual(rides({ nodes: [n('x')] }), []);
+  assert.deepEqual(rides({ nodes: [n('x')], to: n('y') }), ['x>y']);
+  assert.deepEqual(rides({ nodes: [n('y')], from: n('x') }), ['x>y']);
+  assert.equal(new URL(T.yahooLink('甲', '乙(丙県)')).searchParams.get('to'), '乙(丙県)');
+  assert.deepEqual([...new URL(T.yahooLink('甲', '乙')).searchParams.keys()], ['from', 'to']);
+});
+
+test('連結只收安全的網址，也能從分享文字取出', () => {
+  assert.equal(T.cleanUrl('example.com/a?b=1'), 'https://example.com/a?b=1');
+  assert.equal(T.cleanUrl('看這個 https://example.com/x 很好'), 'https://example.com/x');
+  assert.equal(T.cleanUrl('tel:+81312345678'), 'tel:+81312345678');
+  for (const bad of ['', '沒有網址', 'javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'abc']) assert.equal(T.cleanUrl(bad), null, bad);
+  assert.equal(noteOf({ id: 1, placeId: 'a', type: 'link', url: 'javascript:alert(1)' }), null);
+  assert.equal(noteOf({ id: 1, placeId: 'a', type: 'text', text: 'hi', extra: 1 }).text, 'hi');
+});
+
+const mark = (name, icon, lat = 10, lng = 20) => ({ name, style: `#icon-${icon}-nodesc`, at: `\n ${lng},${lat},0 ` });
+const folders = (extra = []) => [
+  { name: '1/6', marks: [mark('庚', '1899-0288D1', 11)] },
+  { name: '1/5', marks: [mark('甲站 (8:05)', '1718-000000', 10), mark('丁食堂（12:00前）', '1577-F9A825', 10.01), mark('戊社（備註）', '1899-BDBDBD', 10.02), ...extra] },
+  { name: '雜記', marks: [] },
+];
+
+test('讀地圖：圖標、時間、備案、略過不是日期的圖層', () => {
+  const { days, skipped } = M.buildDays(folders([mark('渡船', '9999-000000', 10.03)]), 2001);
+  assert.deepEqual(days.map((d) => d.date), ['2001-01-05', '2001-01-06']);
+  assert.deepEqual(days[0].items, [
+    { name: '甲站', kind: 'train', lat: 10, lng: 20, time: '08:05' },
+    { name: '丁食堂', kind: 'food', lat: 10.01, lng: 20, time: '12:00', timeNote: '前' },
+    { name: '戊社（備註）', kind: 'place', lat: 10.02, lng: 20, backup: true },
+    { name: '渡船', kind: 'ride', lat: 10.03, lng: 20 },
+  ]);
+  assert.deepEqual(skipped, ['雜記']);
+  assert.throws(() => M.buildDays([{ name: '雜記', marks: [] }], 2001), /沒有以日期命名/);
+  assert.throws(() => M.buildDays([...folders(), folders()[0]], 2001), /兩個圖層/);
+});
+
+test('更新行程：改名、改時間、移動、換日都認得出是同一個地點', async () => {
+  const old = await M.assignIds(M.buildDays(folders(), 2001).days, []);
+  const id = Object.fromEntries(old.flatMap((d) => d.items.map((i) => [i.name, i.id])));
+  assert.equal(new Set(Object.values(id)).size, 4);
+  const next = [
+    { name: '1/5', marks: [mark('新店', '1899-0288D1', 10.5), mark('丁食堂 本店(12:30)', '1577-F9A825', 10.01), mark('甲站(8:05)', '1718-000000', 10.001)] },
+    { name: '1/6', marks: [mark('戊社（備註）', '1899-0288D1', 10.02), mark('庚', '1899-0288D1', 11)] },
+  ];
+  const now = await M.assignIds(M.buildDays(next, 2001).days, old);
+  const got = Object.fromEntries(now.flatMap((d) => d.items.map((i) => [i.name, i.id])));
+  assert.equal(got['丁食堂 本店'], id['丁食堂']);
+  assert.equal(got['甲站'], id['甲站']);
+  assert.equal(got['戊社（備註）'], id['戊社（備註）']);
+  assert.ok(!Object.values(id).includes(got['新店']));
+
+  const diff = M.diffDays(old, now, (i) => (i.backup ? '備案' : i.kind));
+  assert.deepEqual(diff[0].added.map((i) => i.name), ['新店']);
+  const what = Object.fromEntries(diff.flatMap((d) => d.changed.map((c) => [c.item.name, c.what.join('|')])));
+  assert.match(what['丁食堂 本店'], /原名「丁食堂」\|時間 12:00前 → 12:30/);
+  assert.match(what['戊社（備註）'], /備案 → place\|從 1\/5 移過來/);
+  assert.match(Object.values(what).join(), /順序調整/);
+  assert.deepEqual(M.diffDays(old, structuredClone(old), () => ''), []);
+});
+
+test('目前位置的地點被刪掉時，往後找下一個', () => {
+  const day = (...ids) => [{ date: 'd', items: ids.map((id) => ({ id })) }];
+  assert.deepEqual(M.remapProgress({ d: 'b' }, day('a', 'b', 'c'), day('a', 'c')), { d: 'c' });
+  assert.deepEqual(M.remapProgress({ d: 'c' }, day('a', 'b', 'c'), day('a')), {});
+  assert.deepEqual(M.remapProgress({ d: 'end' }, day('a'), day('b')), { d: 'end' });
+});
+
+test('兩台裝置各自更新後，編號可以對齊', async () => {
+  const base = await M.assignIds(M.buildDays(folders(), 2001).days, []);
+  const mid = await M.assignIds(M.buildDays(folders([mark('新點', '1899-0288D1', 12)]), 2001).days, base);
+  const renamed = folders([mark('新點 改名', '1899-0288D1', 12)]);
+  const phone = await M.assignIds(M.buildDays(renamed, 2001).days, mid); // 更新兩次
+  const mac = await M.assignIds(M.buildDays(renamed, 2001).days, base); // 只更新一次
+  const last = (d) => d[0].items[3].id;
+  assert.notEqual(last(phone), last(mac));
+  assert.deepEqual([...M.alignIds(mac, phone)], [[last(mac), last(phone)]]);
 });

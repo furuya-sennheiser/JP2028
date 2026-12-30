@@ -7,6 +7,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /**
  * photos：依觀看順序排好的照片；群組（地點）會自動接續。
+ * api.ticket：看票證，沒有「已拍」。
  * api：{ full(id), thumb(id), place(photo), setShot(photo, bool), menu(photo) , rotated(), setRotated(bool) }
  */
 export function openViewer(photos, startIndex, api, onClose) {
@@ -32,7 +33,8 @@ export function openViewer(photos, startIndex, api, onClose) {
   const rotateBtn = h('button', { class: 'v-btn', 'aria-label': '旋轉成橫向', onClick: toggleRotate }, icon('rotate'), h('span', null, '橫看'));
   const menuBtn = h('button', { class: 'v-btn', 'aria-label': '更多', onClick: openMenu }, icon('more'), h('span', null, '更多'));
   const closeBtn = h('button', { class: 'v-btn v-close', 'aria-label': '關閉', onClick: () => dialog.close() }, icon('close'));
-  const inner = h('div', { class: 'v-inner' },
+  shotBtn.hidden = Boolean(api.ticket);
+  const inner = h('div', { class: `v-inner ${api.ticket ? 'ticket' : ''}` },
     stage,
     h('div', { class: 'v-top' }, title, closeBtn),
     h('div', { class: 'v-bottom' }, note, strip, h('div', { class: 'v-actions' }, rotateBtn, shotBtn, menuBtn)),
@@ -122,7 +124,7 @@ export function openViewer(photos, startIndex, api, onClose) {
       next[i] ||= pool.shift();
       setSlide(next[i], ph);
       next[i].el.style.transform = `translateX(${(i - 1) * 100}%)`;
-      next[i].img.alt = ph && i === 1 ? `${api.place(ph).name} 參考圖` : '';
+      next[i].img.alt = ph && i === 1 ? `${api.place(ph).name} ${api.ticket ? '票證' : '參考圖'}` : '';
     });
     slides.splice(0, 3, ...next);
     resetZoom();
@@ -145,7 +147,9 @@ export function openViewer(photos, startIndex, api, onClose) {
         onClick: () => { index = list.indexOf(s); show(p.placeId); },
       }, img);
     }));
-    strip.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    // 只捲縮圖列；scrollIntoView 會連外層一起捲，整個畫面就偏掉了
+    const on = strip.querySelector('.on');
+    if (on) strip.scrollLeft = on.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2;
 
     if (prevPlace && prevPlace !== p.placeId) {
       flash.replaceChildren(h('small', null, '換到'), placeName(where.name, 'b'));
