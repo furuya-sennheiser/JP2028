@@ -1,8 +1,8 @@
 // 行程的純資料邏輯：不碰 DOM、不碰儲存，方便測試。
 
-export const TRANSIT = new Set(['train', 'bus', 'cable']);
+export const TRANSIT = new Set(['train', 'bus', 'cable', 'ride']);
 export const KIND_LABEL = {
-  train: '電車', bus: '巴士', cable: '纜車',
+  train: '電車', bus: '巴士', cable: '纜車', ride: '交通',
   food: '用餐', hotel: '住宿', bar: '酒', place: '景點',
 };
 export const TZ = 'Asia/Tokyo';
@@ -74,6 +74,29 @@ export function buildBlocks(day) {
   }
   return { blocks, backups };
 }
+
+/**
+ * 一段交通裡要查 Yahoo 乗換案内的電車區間，只取每一串電車站的頭尾。
+ * 單獨一個電車站沒有起訖可查，除非和中途停留的另一段互相標示了起訖。
+ */
+export function trainRides(block) {
+  const runs = [];
+  for (const n of block.nodes) {
+    if (n.kind !== 'train') runs.push(null);
+    else if (runs[runs.length - 1]) runs[runs.length - 1].push(n);
+    else runs.push([n]);
+  }
+  return runs.filter(Boolean).map((run) => {
+    let from = run[0];
+    let to = run[run.length - 1];
+    if (from === to && block.to?.kind === 'train') to = block.to;
+    else if (from === to && block.from?.kind === 'train') from = block.from;
+    return { from, to };
+  }).filter((r) => r.from !== r.to);
+}
+
+/** 不帶時間，Yahoo 就會用點開當下的時間當出發時間。 */
+export const yahooLink = (from, to) => `https://transit.yahoo.co.jp/search/result?${new URLSearchParams({ from, to })}`;
 
 export const blockItems = (b) => (b.type === 'transit' ? b.nodes : [b.item]);
 
@@ -171,12 +194,16 @@ export function routeLink(to, { from = null, travel = '', mode = 'web' } = {}) {
   return `https://www.google.com/maps/dir/?${q}`;
 }
 
-export function diffTrips(oldTrip, newTrip) {
-  const flat = (t) => new Map((t?.days || []).flatMap((d) => d.items.map((i) => [i.id, i])));
-  const a = flat(oldTrip);
-  const b = flat(newTrip);
-  return {
-    added: [...b.keys()].filter((k) => !a.has(k)).length,
-    removed: [...a.keys()].filter((k) => !b.has(k)).length,
-  };
+
+/** 使用者貼上的連結：只收網頁、電話、郵件。貼整段分享文字時，取出裡面的網址。 */
+export function cleanUrl(input) {
+  const raw = String(input || '').trim();
+  const text = /https?:\/\/[^\s<>"'」）]+/i.exec(raw)?.[0] || raw;
+  if (!text || /\s/.test(text)) return null;
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`);
+    if (!['http:', 'https:', 'tel:', 'mailto:'].includes(url.protocol)) return null;
+    if (url.protocol.startsWith('http') && !url.hostname.includes('.')) return null;
+    return url.href;
+  } catch { return null; }
 }

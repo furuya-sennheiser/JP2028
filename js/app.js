@@ -1,11 +1,12 @@
 import { h, append, icon, placeName, toast, openDialog, choose, progressDialog } from './dom.js';
 import {
   KIND_LABEL, isTransit, buildBlocks, blockItems, blockTitle, transitSpan, tokyoNow, dayIndexFor, daysUntil,
-  weekday, shortDate, nextTimed, suggestPointer, mapLink, routeLink, formatDuration,
+  weekday, shortDate, nextTimed, suggestPointer, mapLink, routeLink, formatDuration, trainRides, yahooLink, cleanUrl,
 } from './trip.js';
 import * as store from './store.js';
 import { processImage } from './image.js';
-import { importPack, exportPack } from './pack.js';
+import { importPack, exportPack, replaceTrip } from './pack.js';
+import { checkMaps, diffDays, norm } from './mymap.js';
 import { openViewer } from './viewer.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,9 +19,14 @@ const S = {
   items: new Map(), // 地點 id → { item, day }
   nth: new Map(), // 同一天有同名地點時的序號，例如 2／4
   plans: [], // 每天的 { blocks, backups }
-  photos: [],
-  byPlace: new Map(),
-  settings: { contrast: false, mapMode: null, autoCrop: true, rotated: false, lastBackup: null },
+  photos: [], // 參考圖和票證（kind 是 'ticket'）
+  byPlace: new Map(), // 地點 id → 參考圖
+  tickets: new Map(), // 地點 id → 票證
+  notes: [],
+  notesAt: new Map(), // 地點 id → 註釋與連結
+  names: {}, // 已從行程移除的地點 id → 原本的名稱
+  stations: {}, // 使用者自己填的 Yahoo 站名
+  settings: { contrast: false, mapMode: null, autoCrop: true, rotated: false, lastBackup: null, lastCheck: null },
   progress: {}, // 日期 → 目前區塊的 id，走完是 'end'
   tab: 'plan',
   day: 0,
@@ -50,18 +56,33 @@ function setTrip(trip) {
   S.day = Math.min(S.day, trip.days.length - 1);
 }
 
+const byOrder = (a, b) => a.order - b.order || a.addedAt - b.addedAt;
+const groupByPlace = (list) => {
+  const map = Map.groupBy ? Map.groupBy(list, (x) => x.placeId) : new Map();
+  if (!Map.groupBy) for (const x of list) map.set(x.placeId, [...(map.get(x.placeId) || []), x]);
+  for (const group of map.values()) group.sort(byOrder);
+  return map;
+};
+
 function setPhotos(list) {
   S.photos = list;
-  S.byPlace = new Map();
-  for (const p of list) {
-    if (!S.byPlace.has(p.placeId)) S.byPlace.set(p.placeId, []);
-    S.byPlace.get(p.placeId).push(p);
-  }
-  for (const group of S.byPlace.values()) group.sort((a, b) => a.order - b.order || a.addedAt - b.addedAt);
+  S.byPlace = groupByPlace(list.filter((p) => p.kind !== 'ticket'));
+  S.tickets = groupByPlace(list.filter((p) => p.kind === 'ticket'));
+}
+
+function setNotes(list) {
+  S.notes = list;
+  S.notesAt = groupByPlace(list);
 }
 
 const photosOf = (placeId) => S.byPlace.get(placeId) || [];
-const unassigned = () => S.photos.filter((p) => !S.items.has(p.placeId));
+const ticketsOf = (placeId) => S.tickets.get(placeId) || [];
+const notesOf = (placeId) => S.notesAt.get(placeId) || [];
+const kindOfPhoto = (photo) => (photo.kind === 'ticket' ? ticketsOf : photosOf);
+const loose = (list) => list.filter((x) => !S.items.has(x.placeId)).sort(byOrder);
+const unassigned = () => loose(S.photos.filter((p) => p.kind !== 'ticket'));
+const looseTickets = () => loose(S.photos.filter((p) => p.kind === 'ticket'));
+const nextOrder = (list) => list.reduce((m, x) => Math.max(m, x.order + 1), 0);
 const reloadPhotos = async () => setPhotos(await store.listPhotos());
 
 const saveSettings = (patch) => { Object.assign(S.settings, patch); return store.setKV('settings', S.settings); };
@@ -174,7 +195,7 @@ function thumb(photo, seq) {
   }, lazyImg(photo, thumbURL), photo.shot && icon('check', 'badge'));
 }
 
-const placeOf = (photo) => S.items.get(photo.placeId)?.item || { name: '未分類' };
+const placeOf = (x) => S.items.get(x.placeId)?.item || { name: S.names[x.placeId] ? `原本在 ${S.names[x.placeId]}` : '未分類' };
 const dayPhotos = (dayIdx) => S.trip.days[dayIdx].items.flatMap((it) => photosOf(it.id));
 const seqFor = (placeId) => () => {
   const hit = S.items.get(placeId);
@@ -184,27 +205,28 @@ const seqFor = (placeId) => () => {
 /* ========== 照片：上傳、檢視、管理 ========== */
 
 let pickTarget = null;
-function pickPhotos(placeId) {
-  pickTarget = placeId;
+function pickPhotos(placeId, kind = 'photo') {
+  pickTarget = { placeId, kind };
   $('picker').value = '';
   $('picker').click();
 }
 
-async function addFiles(files, placeId) {
+async function addFiles(files, placeId, kind = 'photo') {
+  const ticket = kind === 'ticket';
   const images = [...files].filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|gif|avif)$/i.test(f.name));
   if (!images.length) { toast('沒有可以加入的圖片'); return; }
   let added = 0;
   let dup = 0;
   const errors = [];
   for (const [i, file] of images.entries()) {
-    toast(`處理照片 ${i + 1}／${images.length}`, { ms: 60000 });
+    toast(`處理${ticket ? '票證' : '照片'} ${i + 1}／${images.length}`, { ms: 60000 });
     try {
-      const out = await processImage(file, { autoCrop: S.settings.autoCrop });
-      const mine = photosOf(placeId);
+      const out = await processImage(file, { autoCrop: S.settings.autoCrop, ticket });
+      const mine = (ticket ? ticketsOf : photosOf)(placeId);
       if (mine.some((p) => p.src === out.src)) { dup++; continue; }
       const now = Date.now();
       const meta = {
-        id: crypto.randomUUID(), placeId, order: mine.reduce((m, p) => Math.max(m, p.order + 1), 0),
+        id: crypto.randomUUID(), placeId, order: nextOrder(mine), ...(ticket && { kind }),
         w: out.w, h: out.h, src: out.src, note: '', shot: false, addedAt: now, updatedAt: now,
       };
       await store.putPhotos([{ meta, full: out.full, thumb: out.thumb }]);
@@ -218,10 +240,10 @@ async function addFiles(files, placeId) {
 }
 
 /** 電腦上可以把圖片直接拖到地點上。 */
-function droppable(el, placeId) {
+function droppable(el, placeId, kind) {
   el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); el.classList.add('drop'); } });
   el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('drop'); });
-  el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('drop'); addFiles(e.dataTransfer.files, placeId); });
+  el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); el.classList.remove('drop'); addFiles(e.dataTransfer.files, placeId, kind); });
   return el;
 }
 
@@ -234,34 +256,37 @@ async function setShot(photo, shot) {
 }
 
 function view(seq, photo) {
+  const ticket = photo.kind === 'ticket';
   const at = seq.findIndex((p) => p.id === photo.id);
   openViewer(seq, at, {
+    ticket,
     full: fullURL,
     thumb: thumbURL,
     place: placeOf,
     setShot,
     menu: photoMenu,
     resort: (list) => {
-      const order = new Map([...S.byPlace.values()].flat().map((p, i) => [p.id, i]));
+      const order = new Map([...(ticket ? S.tickets : S.byPlace).values()].flat().map((p, i) => [p.id, i]));
       const places = [...new Set(list.map((p) => p.placeId))];
       return places.flatMap((pl) => list.filter((p) => p.placeId === pl).sort((a, b) => order.get(a.id) - order.get(b.id)));
     },
-    rotated: () => S.settings.rotated,
-    setRotated: (rotated) => saveSettings({ rotated }).catch(fail),
+    rotated: () => !ticket && S.settings.rotated,
+    setRotated: (rotated) => { if (!ticket) saveSettings({ rotated }).catch(fail); },
   }, render);
 }
 
 async function photoMenu(photo) {
-  const group = photosOf(photo.placeId);
+  const ticket = photo.kind === 'ticket';
+  const group = kindOfPhoto(photo)(photo.placeId);
   const at = group.indexOf(photo);
   const known = S.items.has(photo.placeId);
   const act = await choose({
-    title: '這張參考圖',
+    title: ticket ? '這張票證' : '這張參考圖',
     options: [
       { label: photo.note ? '修改備註' : '加上備註', value: 'note' },
       known && at > 0 && { label: '往前移', value: -1 },
       known && at < group.length - 1 && { label: '往後移', value: 1 },
-      { label: '移到其他地點', value: 'move' },
+      { label: ticket ? '移到其他交通節點' : '移到其他地點', value: 'move' },
       { label: '刪除', value: 'delete', style: 'danger' },
     ].filter(Boolean),
   });
@@ -279,9 +304,9 @@ async function photoMenu(photo) {
       return 'reordered';
     }
     if (act === 'move') {
-      const to = await choosePlace(photo.placeId);
+      const to = await choosePlace(photo.placeId, ticket);
       if (!to) return null;
-      const order = photosOf(to).reduce((m, p) => Math.max(m, p.order + 1), 0);
+      const order = nextOrder(kindOfPhoto(photo)(to));
       await store.putMetas([touch(photo, { placeId: to, order })]);
       setPhotos(S.photos);
       toast(`已移到「${S.items.get(to).item.name}」`);
@@ -289,7 +314,7 @@ async function photoMenu(photo) {
     }
     if (act === 'delete') {
       const sure = await choose({
-        title: '刪除這張參考圖？', message: '只會從這個 App 刪除，不影響手機相簿裡的原圖。',
+        title: ticket ? '刪除這張票證？' : '刪除這張參考圖？', message: '只會從這個 App 刪除，不影響手機相簿裡的原圖。',
         options: [{ label: '刪除', value: true, style: 'danger' }, { label: '保留', value: false }],
       });
       if (!sure) return null;
@@ -314,19 +339,19 @@ function askNote(value) {
   });
 }
 
-function choosePlace(exclude) {
+function choosePlace(exclude, transitOnly = false) {
   return new Promise((resolve) => {
     let out = null;
     openDialog('sheet', (close) => {
       const results = h('div', { class: 'pick-list' });
       const draw = (q) => results.replaceChildren(...S.trip.days.map((day) => {
-        const items = day.items.filter((it) => it.id !== exclude && it.name.toLowerCase().includes(q));
+        const items = day.items.filter((it) => it.id !== exclude && (!transitOnly || isTransit(it)) && it.name.toLowerCase().includes(q));
         return items.length && h('section', null, h('h3', null, `${shortDate(day.date)}（${weekday(day.date)}）`),
           items.map((it) => h('button', { class: `pick k-${it.kind}`, onClick: () => { out = it.id; close(); } }, icon(it.kind), placeName(it.name))));
       }).filter(Boolean));
       draw('');
       return [
-        h('div', { class: 'sheet-head' }, h('h2', null, '移到哪個地點？'), h('button', { class: 'icon-btn', 'aria-label': '關閉', onClick: close }, icon('close'))),
+        h('div', { class: 'sheet-head' }, h('h2', null, transitOnly ? '移到哪個交通節點？' : '移到哪個地點？'), h('button', { class: 'icon-btn', 'aria-label': '關閉', onClick: close }, icon('close'))),
         h('input', { type: 'search', placeholder: '搜尋地點', 'aria-label': '搜尋地點', onInput: (e) => draw(e.target.value.trim().toLowerCase()) }),
         results,
       ];
@@ -334,34 +359,199 @@ function choosePlace(exclude) {
   });
 }
 
+/* ========== 註釋、連結、票證 ========== */
+
+const newTab = { target: '_blank', rel: 'noopener noreferrer' };
+const linkLabel = (n) => n.label || (/^https?:/.test(n.url) ? new URL(n.url).hostname.replace(/^www\./, '') : n.url.replace(/^\w+:/, ''));
+const linkChip = (n) => h('a', { class: 'chip', href: n.url, ...newTab }, icon('link'), h('span', null, linkLabel(n)));
+
+/** 註釋文字裡的網址也可以點。 */
+function richText(text) {
+  return text.split(/(https?:\/\/[^\s<>"'」）]+)/).map((part, i) => {
+    const url = i % 2 ? cleanUrl(part) : null;
+    return url ? h('a', { href: url, class: 'inline-link', ...newTab }, part) : part;
+  });
+}
+
+/** 行程上直接顯示的內容：票證一點就全螢幕，註釋直接看得到。 */
+function extras(item, ticketSeq) {
+  const tickets = ticketsOf(item.id);
+  const notes = notesOf(item.id);
+  if (!tickets.length && !notes.length) return null;
+  const chips = [
+    tickets.length > 0 && h('button', { class: 'chip strong', onClick: () => view((ticketSeq || (() => ticketsOf(item.id)))(), tickets[0]) },
+      icon('ticket'), h('span', null, tickets.length > 1 ? `票證 ${tickets.length} 張` : '票證')),
+    ...notes.filter((n) => n.type === 'link').map(linkChip),
+  ].filter(Boolean);
+  return h('div', { class: 'extras' },
+    notes.filter((n) => n.type === 'text').map((n) => h('p', { class: 'memo' }, richText(n.text))),
+    chips.length > 0 && h('div', { class: 'chips' }, chips));
+}
+
+/** note 是 null 時新增。 */
+function editNote(note, type, placeId) {
+  const isLink = type === 'link';
+  openDialog('ask', (close) => {
+    const text = h('textarea', { rows: 5, 'aria-label': '註釋', placeholder: '例如：3 號月台，靠窗座位 12A' });
+    const url = h('input', { type: 'text', inputmode: 'url', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', 'aria-label': '網址', placeholder: '貼上網址' });
+    const label = h('input', { type: 'text', 'aria-label': '顯示名稱', placeholder: '顯示名稱（可不填）' });
+    const problem = h('p', { class: 'problem', role: 'alert' });
+    text.value = note?.text || '';
+    url.value = note?.url || '';
+    label.value = note?.label || '';
+    const save = async () => {
+      const href = isLink ? cleanUrl(url.value) : null;
+      if (isLink && !href) { problem.textContent = '這不是可以開啟的網址'; url.focus(); return; }
+      if (!isLink && !text.value.trim()) { problem.textContent = '還沒有輸入文字'; text.focus(); return; }
+      const now = Date.now();
+      const base = note || { id: crypto.randomUUID(), placeId, type, order: nextOrder(notesOf(placeId)), addedAt: now };
+      const next = { ...base, ...(isLink ? { url: href, label: label.value.trim() } : { text: text.value.trim() }), updatedAt: now };
+      try { await store.putNotes([next]); } catch (err) { fail(err); return; }
+      setNotes([...S.notes.filter((n) => n.id !== next.id), next]);
+      close();
+      render();
+    };
+    const move = async () => {
+      const to = await choosePlace(note.placeId);
+      if (!to) return;
+      const next = { ...note, placeId: to, order: nextOrder(notesOf(to)), updatedAt: Date.now() };
+      try { await store.putNotes([next]); } catch (err) { fail(err); return; }
+      setNotes([...S.notes.filter((n) => n.id !== note.id), next]);
+      close();
+      render();
+      toast(`已移到「${S.items.get(to).item.name}」`);
+    };
+    const remove = async () => {
+      try { await store.deleteNote(note.id); } catch (err) { fail(err); return; }
+      setNotes(S.notes.filter((n) => n.id !== note.id));
+      close();
+      render();
+      toast('已刪除', { action: '復原', ms: 6000, onAction: () => store.putNotes([note]).then(() => { setNotes([...S.notes, note]); render(); }).catch(fail) });
+    };
+    return [
+      h('h2', null, `${note ? '修改' : '新增'}${isLink ? '連結' : '註釋'}`),
+      isLink ? [url, label] : text,
+      problem,
+      h('div', { class: 'ask-options' },
+        h('button', { class: 'btn solid', onClick: save }, '儲存'),
+        note && h('div', { class: 'actions' },
+          h('button', { class: 'btn', onClick: move }, '移到其他地點'),
+          h('button', { class: 'btn danger', onClick: remove }, '刪除')),
+        h('button', { class: 'btn', onClick: close }, '取消')),
+    ];
+  });
+}
+
+function noteRow(n) {
+  return h('div', { class: 'note-row' },
+    n.type === 'link' ? linkChip(n) : h('p', { class: 'memo' }, richText(n.text)),
+    h('button', { class: 'icon-btn', 'aria-label': n.type === 'link' ? '修改連結' : '修改註釋', onClick: () => editNote(n, n.type, n.placeId) }, icon('edit')));
+}
+
+function notesSection(item) {
+  return h('section', { class: 'part' },
+    h('header', null, h('h3', null, '註釋與連結')),
+    notesOf(item.id).map(noteRow),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn', onClick: () => editNote(null, 'text', item.id) }, icon('note'), '加註釋'),
+      h('button', { class: 'btn', onClick: () => editNote(null, 'link', item.id) }, icon('link'), '加連結')));
+}
+
+function ticketSection(item) {
+  const list = ticketsOf(item.id);
+  return h('section', { class: 'part' },
+    h('header', null, h('h3', null, '票證')),
+    list.length > 0 && h('div', { class: 'grid small' }, list.map((p) => thumb(p, () => ticketsOf(item.id)))),
+    h('button', { class: 'btn wide', onClick: () => pickPhotos(item.id, 'ticket') }, icon('ticket'), '加票證截圖'));
+}
+
+/* ---------- Yahoo 乗換案内 ---------- */
+
+/** 地圖上的站名有中文寫法，Yahoo 認不得，甚至會配到別的地方，所以一定要有對照才開。 */
+const stationOf = (name) => S.stations[norm(name)]?.name || S.trip.stations?.[norm(name)] || null;
+
+function askStations(names) {
+  openDialog('ask', (close) => {
+    const inputs = names.map((name) => {
+      const input = h('input', { type: 'text', lang: 'ja', 'aria-label': `${name} 的日文站名`, placeholder: '日文站名' });
+      input.value = stationOf(name) || '';
+      return [name, input];
+    });
+    return [
+      h('h2', null, 'Yahoo 用的站名'),
+      h('p', null, '請填 Yahoo 乗換案内認得的日文站名。只影響 Yahoo 查詢，行程上的名稱不變。'),
+      inputs.map(([name, input]) => h('label', { class: 'field' }, placeName(name), input)),
+      h('div', { class: 'ask-options' },
+        h('button', {
+          class: 'btn solid', onClick: async () => {
+            const next = { ...S.stations };
+            for (const [name, input] of inputs) {
+              const value = input.value.trim();
+              if (value && value !== stationOf(name)) next[norm(name)] = { name: value, updatedAt: Date.now() };
+            }
+            try { await store.setKV('stations', next); } catch (err) { fail(err); return; }
+            S.stations = next;
+            close();
+            render();
+          },
+        }, '儲存'),
+        h('button', { class: 'btn', onClick: close }, '取消')),
+    ];
+  });
+}
+
+/** 一段電車的查詢按鈕。整段都是同一趟電車時不必重複站名。 */
+function rideButton({ from, to }, short) {
+  const [a, b] = [stationOf(from.name), stationOf(to.name)];
+  const missing = [from.name, to.name].filter((n) => !stationOf(n));
+  const text = h('span', null, 'Yahoo 乗換案内', !short && h('small', null, placeName(from.name), ' → ', placeName(to.name)));
+  if (missing.length) {
+    return h('button', { class: 'foot', onClick: () => askStations([...new Set(missing)]) }, icon('train'), text, h('small', { class: 'warn' }, '缺站名'));
+  }
+  return h('a', { class: 'foot', href: yahooLink(a, b), ...newTab }, icon('train'), text);
+}
+
 /* ========== 地點面板 ========== */
 
 function openPlace(item) {
   const { day } = S.items.get(item.id);
   const dayIdx = S.trip.days.indexOf(day);
-  const onPaste = (e) => { if (e.clipboardData?.files.length) { e.preventDefault(); addFiles(e.clipboardData.files, item.id); } };
+  const transit = isTransit(item);
+  const mainKind = transit ? 'ticket' : 'photo';
+  const onPaste = (e) => {
+    if (e.clipboardData?.files.length && !e.target.closest?.('input, textarea')) { e.preventDefault(); addFiles(e.clipboardData.files, item.id, mainKind); }
+  };
   document.addEventListener('paste', onPaste);
   openDialog('sheet', (close, dlg) => {
     const body = h('div', { class: 'sheet-body' });
     S.sheet = () => {
+      // 地圖更新後這個地點可能已經不在了
+      if (S.items.get(item.id)?.item !== item) { close(); return; }
       const list = photosOf(item.id);
       const { blocks } = S.plans[dayIdx];
       const at = blocks.findIndex((b) => blockItems(b).includes(item));
-      body.replaceChildren(
-        h('div', { class: 'actions' },
-          mapAnchor((m) => routeLink(item, { mode: m }), 'btn solid', icon('nav'), '導航'),
-          mapAnchor((m) => mapLink(item, m), 'btn', icon('map'), '地圖'),
-          h('button', { class: 'btn', onClick: () => pickPhotos(item.id) }, icon('add'), '加照片')),
-        list.length
-          ? h('div', { class: 'grid' }, list.map((p) => thumb(p, seqFor(item.id))))
-          : h('p', { class: 'hint' }, '還沒有參考圖。', matchMedia('(pointer: fine)').matches && '可以把圖片拖到這裡，或直接貼上。'),
+      const addPhoto = h('button', { class: `btn ${transit ? 'wide' : ''}`, onClick: () => pickPhotos(item.id) }, icon('add'), transit ? '加參考圖' : '加照片');
+      const grid = list.length > 0 && h('div', { class: 'grid' }, list.map((p) => thumb(p, seqFor(item.id))));
+      const nav = h('div', { class: 'actions' },
+        mapAnchor((m) => routeLink(item, { mode: m }), 'btn solid', icon('nav'), '導航'),
+        mapAnchor((m) => mapLink(item, m), 'btn', icon('map'), '地圖'),
+        !transit && addPhoto);
+      const parts = transit
+        ? [nav, ticketSection(item), notesSection(item),
+          droppable(h('section', { class: 'part' }, h('header', null, h('h3', null, '參考圖')), grid, addPhoto), item.id, 'photo'),
+          item.kind === 'train' && h('div', { class: 'row' }, h('span', null, 'Yahoo 用的站名', h('small', { lang: 'ja' }, stationOf(item.name) || '還沒有')),
+            h('button', { class: 'btn', onClick: () => askStations([item.name]) }, '修改'))]
+        : [nav,
+          grid || h('p', { class: 'hint' }, '還沒有參考圖。', matchMedia('(pointer: fine)').matches && '可以把圖片拖到這裡，或直接貼上。'),
+          notesSection(item)];
+      body.replaceChildren();
+      append(body, [parts,
         at >= 0 && at !== pointerOf(dayIdx) && h('button', {
           class: 'btn wide', onClick: () => { setPointer(dayIdx, at); S.day = dayIdx; S.tab = 'now'; close(); render(); window.scrollTo(0, 0); },
-        }, icon('now'), '從這裡繼續行程'),
-      );
+        }, icon('now'), '從這裡繼續行程')]);
     };
     S.sheet();
-    droppable(dlg, item.id);
+    droppable(dlg, item.id, mainKind);
     return [
       h('div', { class: 'sheet-head' },
         h('div', null,
@@ -380,6 +570,10 @@ function signCard(block, { state = '' } = {}) {
   const span = transitSpan(block);
   const from = block.nodes[0];
   const to = block.to || block.nodes[block.nodes.length - 1];
+  const rides = trainRides(block);
+  const whole = rides.length === 1 && modes.length === 1;
+  const tickets = () => block.nodes.flatMap((n) => ticketsOf(n.id));
+  const route = from !== to && mapAnchor((m) => routeLink(to, { from, travel: 'transit', mode: m }), 'foot', icon('map'), 'Google 路線');
   return h('article', { class: `sign ${state}`, 'data-block': block.id },
     h('header', null,
       h('span', { class: 'modes' }, modes.map((m) => h('span', { class: `mode k-${m}` }, icon(m), KIND_LABEL[m]))),
@@ -389,9 +583,12 @@ function signCard(block, { state = '' } = {}) {
       block.nodes.map((n) => h('li', { class: `k-${n.kind}` },
         h('span', { class: 'time' }, n.time || '', n.timeNote && h('small', null, n.timeNote)),
         h('i'),
-        h('button', { class: 'node', onClick: () => openPlace(n) }, placeName(n.name), photosOf(n.id).length ? shotSummary(photosOf(n.id)) : null))),
+        h('div', { class: 'node-col' },
+          h('button', { class: 'node', onClick: () => openPlace(n) }, placeName(n.name), photosOf(n.id).length > 0 && shotSummary(photosOf(n.id)), icon('plus', 'hint-icon')),
+          extras(n, tickets)))),
       block.to && h('li', { class: 'ghost' }, h('span', { class: 'time' }), h('i'), h('span', null, '往 ', placeName(block.to.name)))),
-    from !== to && mapAnchor((m) => routeLink(to, { from, travel: 'transit', mode: m }), 'route', icon('map'), '在 Google 地圖看這段路線'));
+    whole ? h('footer', { class: 'pair' }, rideButton(rides[0], true), route)
+      : h('footer', null, rides.map((r) => rideButton(r, false)), route));
 }
 
 function stopRow(item, { state = '' } = {}) {
@@ -403,6 +600,7 @@ function stopRow(item, { state = '' } = {}) {
         h('span', { class: 'stop-text' }, timeText(item), placeName(item.name, 'strong'), nth(item), shotSummary(list))),
       h('button', { class: 'icon-btn', 'aria-label': `加照片到 ${item.name}`, onClick: () => pickPhotos(item.id) }, icon('add')),
       mapAnchor((m) => mapLink(item, m), 'icon-btn', icon('map', ''), h('span', { class: 'sr' }, `在地圖開啟 ${item.name}`))),
+    extras(item),
     list.length > 0 && h('div', { class: 'reel' }, list.map((p) => thumb(p, seqFor(item.id)))));
   return droppable(row, item.id);
 }
@@ -435,12 +633,13 @@ function currentStop(item) {
       mapAnchor((m) => routeLink(item, { mode: m }), 'btn solid', icon('nav'), '導航'),
       mapAnchor((m) => mapLink(item, m), 'btn', icon('map'), '地圖'),
       h('button', { class: 'btn', onClick: () => pickPhotos(item.id) }, icon('add'), '加照片')),
+    extras(item),
     list.map((p) => h('figure', { class: p.shot ? 'shot' : '' },
       h('button', { class: 'full', 'aria-label': '全螢幕檢視', onClick: () => view(seqFor(item.id)(), p) }, lazyImg(p, fullURL)),
       h('figcaption', null,
         h('span', null, p.note),
         h('button', { class: 'shot-btn', 'aria-pressed': String(p.shot), onClick: async () => { await setShot(p, !p.shot); render(); } }, icon('check'), p.shot ? '已拍' : '標記已拍')))),
-    !list.length && !isTransit(item) && h('p', { class: 'hint' }, '這個地點沒有參考圖。')), item.id);
+    h('button', { class: 'quiet', onClick: () => openPlace(item) }, icon('edit'), '註釋與連結')), item.id);
 }
 
 function renderNow() {
@@ -513,7 +712,8 @@ function renderPlan() {
 /* ========== 頁面：照片 ========== */
 
 function renderPhotos() {
-  const loose = unassigned();
+  const lost = { photos: unassigned(), tickets: looseTickets(), notes: loose(S.notes) };
+  const hasLost = lost.photos.length + lost.tickets.length + lost.notes.length > 0;
   const keep = (p) => !S.onlyTodo || !p.shot;
   const seqAll = () => (S.allPhotos ? S.trip.days.flatMap((_, i) => dayPhotos(i)) : dayPhotos(S.day)).filter(keep);
   const group = (item) => {
@@ -536,12 +736,14 @@ function renderPhotos() {
     h('div', { class: 'filters' },
       h('div', { class: 'seg' }, seg('這一天', !S.allPhotos, () => { S.allPhotos = false; }), seg('全部日期', S.allPhotos, () => { S.allPhotos = true; })),
       h('div', { class: 'seg' }, seg('只看未拍', S.onlyTodo, () => { S.onlyTodo = !S.onlyTodo; }))),
-    loose.length > 0 && h('section', { class: 'album' },
-      h('header', null, h('span', { class: 'album-name' }, `未分類（${loose.length} 張）`)),
-      h('p', { class: 'hint' }, '這些照片原本的地點已不在行程裡。點開照片，按「更多」就能移到其他地點。'),
-      h('div', { class: 'grid' }, loose.map((p) => thumb(p, unassigned)))),
+    hasLost && h('section', { class: 'album lost' },
+      h('header', null, h('span', { class: 'album-name' }, '未分類')),
+      h('p', { class: 'hint' }, '這些內容原本的地點已不在行程裡。點開圖片按「更多」，或按註釋旁的筆，就能移到其他地點。'),
+      lost.photos.length > 0 && [h('h3', null, `參考圖（${lost.photos.length} 張）`), h('div', { class: 'grid' }, lost.photos.map((p) => thumb(p, unassigned)))],
+      lost.tickets.length > 0 && [h('h3', null, `票證（${lost.tickets.length} 張）`), h('div', { class: 'grid small' }, lost.tickets.map((p) => thumb(p, looseTickets)))],
+      lost.notes.length > 0 && [h('h3', null, '註釋與連結'), lost.notes.map((n) => [h('small', { class: 'hint' }, placeOf(n).name), noteRow(n)])]),
     ...sections,
-    !sections.length && !loose.length && h('div', { class: 'empty' }, h('p', null, S.onlyTodo ? '這裡沒有還沒拍的參考圖。' : '還沒有參考圖。')),
+    !sections.length && !hasLost && h('div', { class: 'empty' }, h('p', null, S.onlyTodo ? '這裡沒有還沒拍的參考圖。' : '還沒有參考圖。')),
   ];
 }
 
@@ -557,18 +759,21 @@ function toggleRow(label, detail, on, set) {
 
 function renderSettings() {
   const { settings } = S;
-  const own = changedSinceBackup().length;
+  const own = changedSinceBackup();
+  const refs = S.photos.filter((p) => p.kind !== 'ticket').length;
+  const contents = [`${refs} 張參考圖`, refs < S.photos.length && `${S.photos.length - refs} 張票證`, S.notes.length > 0 && `${S.notes.length} 則註釋與連結`].filter(Boolean).join('、');
   const storage = h('div', { class: 'row' }, h('span', null, '讀取中…'));
   drawStorage(storage);
   return [
     S.update && h('button', { class: 'btn solid wide', onClick: () => { S.updating = true; S.update.postMessage('update'); } }, '有新版本，點這裡更新 App'),
     h('section', { class: 'panel' }, h('h3', null, '行程與備份'),
-      S.trip && h('p', { class: 'row' }, h('span', null, S.trip.title, h('small', null, `行程版本 ${stamp(S.trip.generatedAt)}，共 ${S.photos.length} 張參考圖`))),
+      S.trip && h('p', { class: 'row' }, h('span', null, S.trip.title, h('small', null, `行程版本 ${stamp(S.trip.generatedAt)}，${contents}`))),
       h('div', { class: 'actions' },
         h('button', { class: 'btn', onClick: () => $('packfile').click() }, icon('open'), '匯入'),
         S.trip && h('button', { class: 'btn solid', onClick: backup }, icon('share'), '匯出備份')),
       h('p', { class: 'hint' }, settings.lastBackup ? `上次備份 ${stamp(settings.lastBackup)}。` : '還沒有備份過。',
-        own > 0 && `有 ${own} 張照片的更動還沒備份。`, '匯入不會刪除這台裝置上的照片。')),
+        own.photos.length + own.notes.length > 0 && `有 ${own.photos.length + own.notes.length} 項更動還沒備份。`, '匯入不會刪除這台裝置上的內容。')),
+    S.trip && mapPanel(),
     h('section', { class: 'panel' }, h('h3', null, '離線與儲存'),
       h('div', { class: 'row' }, h('span', null, S.offline === true ? '可以離線使用' : S.offline === false ? '還不能離線使用' : '正在準備離線使用…',
         h('small', null, S.offline === true ? 'App 本身已存在這台裝置，沒有網路也能開。' : '請保持連線，稍後再開一次 App。'))),
@@ -582,6 +787,15 @@ function renderSettings() {
         }, label))))),
     IOS && !INSTALLED && installGuide(),
   ];
+}
+
+function mapPanel() {
+  const ready = S.trip.sources?.maps?.length;
+  return h('section', { class: 'panel' }, h('h3', null, '自建地圖'),
+    ready ? h('button', { class: 'btn', onClick: checkMap }, icon('refresh'), '檢查地圖更新') : null,
+    h('p', { class: 'hint' }, ready
+      ? `${S.settings.lastCheck ? `上次檢查 ${stamp(S.settings.lastCheck)}。` : ''}需要網路。會先列出差異，你確認後才更新行程。`
+      : '匯入新版的行程包後，就能在這裡檢查地圖有沒有更動。'));
 }
 
 async function drawStorage(row) {
@@ -601,8 +815,69 @@ async function drawStorage(row) {
 
 function setContrast(contrast) {
   document.documentElement.classList.toggle('contrast', contrast);
-  document.querySelector('meta[name=theme-color]').content = contrast ? '#ffffff' : '#0f1626';
+  document.querySelector('meta[name=theme-color]').content = contrast ? '#ffffff' : '#0c0c0c';
   saveSettings({ contrast }).catch(fail);
+  render();
+}
+
+/* ========== 檢查地圖更新 ========== */
+
+const tell = (title, message) => choose({ title, message, options: [{ label: '知道了', value: true, style: 'solid' }] });
+
+async function checkMap() {
+  const busy = progressDialog('檢查地圖更新');
+  busy.say('正在讀取 Google 地圖…');
+  let res;
+  try { res = await checkMaps(S.trip); } catch (err) {
+    console.error(err);
+    busy.close();
+    await tell('沒有檢查完成', `${err.message}。行程沒有更動。`);
+    return;
+  }
+  busy.close();
+  await saveSettings({ lastCheck: Date.now() }).catch(fail);
+  render();
+  const diff = diffDays(S.trip.days, res.days, (i) => (i.backup ? '備案' : KIND_LABEL[i.kind]));
+  const skipped = res.skipped.length ? `圖層「${res.skipped.join('」「')}」的名稱不是日期，沒有讀取。` : '';
+  if (!diff.length) { await tell('地圖沒有更動', `App 裡的行程和地圖一致。${skipped}`); return; }
+  showDiff(diff, res.days, skipped);
+}
+
+function showDiff(diff, days, skipped) {
+  const removed = diff.flatMap((d) => d.removed.map((i) => i.id));
+  const keep = removed.reduce((n, id) => n + photosOf(id).length + ticketsOf(id).length + notesOf(id).length, 0);
+  const noStation = [...new Set(days.flatMap((d) => d.items).filter((i) => i.kind === 'train' && !stationOf(i.name)).map((i) => i.name))];
+  const line = (cls, label, item, detail) => h('li', { class: cls }, h('b', null, label), h('span', null, placeName(item.name), detail && h('small', null, detail)));
+  openDialog('sheet', (close) => {
+    const go = h('button', {
+      class: 'btn solid', onClick: async () => {
+        go.disabled = true;
+        try { await applyDays(days); } catch (err) { go.disabled = false; fail(err); return; }
+        close();
+        toast('行程已更新');
+      },
+    }, '套用到行程');
+    return [
+      h('div', { class: 'sheet-head' }, h('h2', null, '地圖有這些更動'), h('button', { class: 'icon-btn', 'aria-label': '關閉', onClick: close }, icon('close'))),
+      h('div', { class: 'sheet-body' },
+        diff.map((d) => h('section', { class: 'part' }, h('h3', null, `${shortDate(d.date)}（${weekday(d.date)}）`),
+          h('ul', { class: 'diff' },
+            d.added.map((i) => line('plus', '新增', i, [i.time, i.backup ? '備案' : KIND_LABEL[i.kind]].filter(Boolean).join('，'))),
+            d.removed.map((i) => line('minus', '移除', i)),
+            d.changed.map((c) => line('', '更動', c.item, c.what.join('，')))))),
+        keep > 0 && h('p', { class: 'notice' }, `移除的地點裡有 ${keep} 項照片、票證或註釋，會移到「照片」頁的未分類。`),
+        noStation.length > 0 && h('p', { class: 'hint' }, `這些車站還沒有 Yahoo 站名，要用乗換案内時再補：${noStation.join('、')}`),
+        h('p', { class: 'hint' }, skipped, '地圖上新加的照片讀不到，請在 App 裡上傳。'),
+        h('div', { class: 'ask-options' }, go, h('button', { class: 'btn', onClick: close }, '先不要'))),
+    ];
+  });
+}
+
+async function applyDays(days) {
+  const { date } = S.trip.days[S.day];
+  await replaceTrip(S.trip, { ...S.trip, generatedAt: Date.now(), days });
+  await loadAll();
+  S.day = dayIndexFor(S.trip, date);
   render();
 }
 
@@ -621,50 +896,57 @@ async function doImport(file) {
     busy.close();
     await loadAll().catch(() => {});
     render();
-    await choose({ title: '匯入沒有完成', message: `${err.message}。原本的資料都還在，可以再匯入一次。`, options: [{ label: '知道了', value: 1 }] });
+    await tell('匯入沒有完成', `${err.message}。原本的資料都還在，可以再匯入一次。`);
     return;
   }
   busy.close();
   render();
-  const loose = unassigned().length;
+  const lost = unassigned().length + looseTickets().length + loose(S.notes).length;
+  const { photos, notes, trip } = res;
+  const tripBits = trip && [trip.added && `新增 ${trip.added} 個地點`, trip.removed && `移除 ${trip.removed} 個`, trip.changed && `更動 ${trip.changed} 個`].filter(Boolean);
   const lines = [
-    res.keptOwnTrip && '這個檔案的行程比較舊，所以保留目前的行程，只匯入照片。',
-    res.trip && (res.trip.added || res.trip.removed ? `行程已更新：新增 ${res.trip.added} 個地點，移除 ${res.trip.removed} 個。` : '行程已更新，地點沒有增減。'),
-    `照片新增 ${res.added} 張${res.updated ? `，更新 ${res.updated} 張` : ''}${res.same ? `，${res.same} 張已經有了` : ''}。`,
-    loose > 0 && `有 ${loose} 張照片的地點已不在行程裡，放在「照片」頁的未分類。`,
-    res.skippedDeleted > 0 && `有 ${res.skippedDeleted} 張是你之前刪掉的，沒有放回來。`,
+    res.keptOwnTrip && '這個檔案的行程比較舊，所以保留目前的行程，只匯入其他內容。',
+    trip && (tripBits.length ? `行程已更新：${tripBits.join('，')}。` : '行程已更新，地點沒有增減。'),
+    `照片新增 ${photos.added} 張${photos.updated ? `，更新 ${photos.updated} 張` : ''}${photos.same ? `，${photos.same} 張已經有了` : ''}。`,
+    notes.added + notes.updated > 0 && `註釋與連結新增 ${notes.added} 則${notes.updated ? `，更新 ${notes.updated} 則` : ''}。`,
+    lost > 0 && `有 ${lost} 項內容的地點已不在行程裡，放在「照片」頁的未分類。`,
+    res.skippedDeleted > 0 && `有 ${res.skippedDeleted} 項是你之前刪掉的，沒有放回來。`,
   ].filter(Boolean);
   const again = await choose({
     title: '匯入完成', message: lines.join('\n'),
-    options: [{ label: '完成', value: false, style: 'solid' }, res.skippedDeleted > 0 && { label: '也放回刪掉的照片', value: true }].filter(Boolean),
+    options: [{ label: '完成', value: false, style: 'solid' }, res.skippedDeleted > 0 && { label: '也放回刪掉的內容', value: true }].filter(Boolean),
   });
   if (again) {
-    try { await res.restoreDeleted(); await reloadPhotos(); render(); toast('已放回'); } catch (err) { fail(err); }
+    try { await res.restoreDeleted(); await loadAll(); render(); toast('已放回'); } catch (err) { fail(err); }
   }
 }
 
-const changedSinceBackup = () => S.photos.filter((p) => !p.id.startsWith('m-') && p.updatedAt > (S.settings.lastBackup || 0));
+function changedSinceBackup() {
+  const after = (x) => x.updatedAt > (S.settings.lastBackup || 0);
+  return { photos: S.photos.filter((p) => !p.id.startsWith('m-') && after(p)), notes: S.notes.filter(after) };
+}
 
 async function backup() {
   let only = null;
   const fresh = changedSinceBackup();
-  if (S.settings.lastBackup && fresh.length && fresh.length < S.photos.length) {
+  if (S.settings.lastBackup && fresh.photos.length < S.photos.length && fresh.photos.length + fresh.notes.length) {
     const pick = await choose({
-      title: '要備份哪些照片？',
+      title: '要備份哪些內容？',
       options: [
-        { label: `全部 ${S.photos.length} 張`, value: 'all', style: 'solid' },
-        { label: `只要上次備份後更動的 ${fresh.length} 張`, value: 'fresh' },
+        { label: `全部（${S.photos.length} 張圖）`, value: 'all', style: 'solid' },
+        { label: `只要更動的 ${fresh.photos.length} 張圖`, value: 'fresh' },
       ],
+      message: '兩種都會包含行程和全部註釋、連結。',
     });
     if (!pick) return;
-    if (pick === 'fresh') only = new Set(fresh);
+    if (pick === 'fresh') only = new Set(fresh.photos);
   }
   const busy = progressDialog('準備備份');
   let blob;
   const startedAt = Date.now();
   try {
-    const order = [...S.trip.days.flatMap((_, i) => dayPhotos(i)), ...unassigned()].filter((p) => !only || only.has(p));
-    blob = await exportPack({ trip: S.trip, photos: order, progress: S.progress }, busy.update);
+    const order = [...S.trip.days.flatMap((_, i) => dayPhotos(i)), ...unassigned(), ...S.photos.filter((p) => p.kind === 'ticket')].filter((p) => !only || only.has(p));
+    blob = await exportPack({ trip: S.trip, photos: order, notes: S.notes, progress: S.progress, names: S.names, stations: S.stations }, busy.update);
   } catch (err) { busy.close(); fail(err); return; }
   busy.close();
   const when = new Date(startedAt - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
@@ -676,6 +958,7 @@ async function backup() {
   openDialog('ask', (close) => [
     h('h2', null, `備份好了（${sizeText(blob.size)}）`),
     h('p', null, share ? '按下面的按鈕，選「儲存到檔案」或用 AirDrop 傳到電腦。' : '存好後可以用 AirDrop 或 iCloud 雲碟傳到 iPhone，再從 App 匯入。'),
+    S.photos.some((p) => p.kind === 'ticket') || S.notes.length ? h('p', null, '備份沒有加密，裡面有你的票證或註釋，請不要傳給別人。') : null,
     h('div', { class: 'ask-options' },
       h('button', {
         class: 'btn solid', onClick: async () => {
@@ -787,13 +1070,16 @@ function render() {
 /* ========== 啟動 ========== */
 
 async function loadAll() {
-  const [trip, settings, progress, photos] = await Promise.all([
-    store.getKV('trip'), store.getKV('settings'), store.getKV('progress'), store.listPhotos(),
+  const [trip, settings, progress, names, stations, photos, notes] = await Promise.all([
+    ...['trip', 'settings', 'progress', 'names', 'stations'].map(store.getKV), store.listPhotos(), store.listNotes(),
   ]);
   Object.assign(S.settings, settings);
   S.progress = progress || {};
+  S.names = names || {};
+  S.stations = stations || {};
   if (trip) setTrip(trip);
   setPhotos(photos);
+  setNotes(notes);
 }
 
 let lastDate = null;
@@ -843,7 +1129,7 @@ async function setupOffline() {
   if (S.tab === 'settings') render();
 }
 
-$('picker').addEventListener('change', (e) => { if (e.target.files.length && pickTarget) addFiles(e.target.files, pickTarget); });
+$('picker').addEventListener('change', (e) => { if (e.target.files.length && pickTarget) addFiles(e.target.files, pickTarget.placeId, pickTarget.kind); });
 $('packfile').addEventListener('change', async (e) => {
   const [file] = e.target.files;
   if (file) await doImport(file);

@@ -1,6 +1,5 @@
 // 上傳照片的處理：裁黑邊、縮到適合手機的大小、另做縮圖。
 
-const MAX_SIDE = 2048;
 const THUMB_WIDTH = 480;
 const BLACK = 16; // 播放器黑邊接近純黑；夜景通常比這亮
 
@@ -59,7 +58,9 @@ export async function sha256(buffer) {
   return [...d].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function processImage(file, { autoCrop = true } = {}) {
+/** 票證不裁切，也留較高的畫質，避免 QR code 讀不到。 */
+export async function processImage(file, { autoCrop = true, ticket = false } = {}) {
+  const maxSide = ticket ? 3000 : 2048;
   const src = await sha256(await file.arrayBuffer());
   const url = URL.createObjectURL(file);
   try {
@@ -67,13 +68,13 @@ export async function processImage(file, { autoCrop = true } = {}) {
     img.src = url;
     try { await img.decode(); } catch { throw new Error(`無法讀取「${file.name}」`); }
 
-    const scale = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
     const base = canvasOf(img.naturalWidth * scale, img.naturalHeight * scale);
     const ctx = base.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, base.width, base.height);
 
     let bars = { left: 0, right: 0, top: 0, bottom: 0 };
-    if (autoCrop) bars = findBars(ctx.getImageData(0, 0, base.width, base.height).data, base.width, base.height);
+    if (autoCrop && !ticket) bars = findBars(ctx.getImageData(0, 0, base.width, base.height).data, base.width, base.height);
     const w = base.width - bars.left - bars.right;
     const h = base.height - bars.top - bars.bottom;
 
@@ -85,7 +86,7 @@ export async function processImage(file, { autoCrop = true } = {}) {
     tctx.imageSmoothingQuality = 'high';
     tctx.drawImage(full, 0, 0, thumb.width, thumb.height);
 
-    const out = { full: await toJpeg(full, 0.85), thumb: await toJpeg(thumb, 0.72), w, h, src };
+    const out = { full: await toJpeg(full, ticket ? 0.93 : 0.85), thumb: await toJpeg(thumb, 0.72), w, h, src };
     // iOS 的 canvas 記憶體有上限，用完立刻釋放
     for (const c of [base, full, thumb]) { c.width = 0; c.height = 0; }
     return out;

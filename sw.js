@@ -1,6 +1,6 @@
 // 安裝時把整個 App 存進手機，之後一律從手機讀取，不依賴網路或伺服器。
 // VERSION 由 `node tools/stamp.mjs` 依檔案內容產生，不要手動改。
-const VERSION = 'baacc2b1f1';
+const VERSION = '8a26413f91';
 const CACHE = `shell-${VERSION}`;
 const ASSETS = [
   './',
@@ -9,6 +9,7 @@ const ASSETS = [
   'js/app.js',
   'js/dom.js',
   'js/image.js',
+  'js/mymap.js',
   'js/pack.js',
   'js/store.js',
   'js/trip.js',
